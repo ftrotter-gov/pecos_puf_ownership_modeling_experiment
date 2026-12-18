@@ -19,7 +19,7 @@ PYTHON ?= .venv/bin/python
 NPM ?= npm
 
 .DEFAULT_GOAL := help
-.PHONY: help install patch patch-report patch-verify data graph test sources site serve publish publish-dry all clean
+.PHONY: help install patch patch-report patch-verify data graph graphs test sources site serve publish publish-dry all clean
 
 help:
 	@echo "PECOS ownership reports"
@@ -30,13 +30,14 @@ help:
 	@echo "  make patch-verify Check the patched CSV against the rules"
 	@echo "  make data         Build the hierarchy tables   (build_hierarchy.py)"
 	@echo "  make graph        Resolve ultimate ownership   (build_ownership_graph.py)"
+	@echo "  make graphs       Render per-owner SVG diagrams (build_owner_graphs.py)"
 	@echo "  make test         Run the InLaw validation checks"
 	@echo "  make sources      Extract DuckDB tables to parquet for the report"
 	@echo "  make site         Build the static site into reports/build/"
 	@echo "  make serve        Run the Evidence dev server with live reload"
 	@echo "  make publish      Push the built site to GitHub Pages"
 	@echo "  make publish-dry  Stage a publish without pushing"
-	@echo "  make all          patch -> data -> graph -> test -> sources -> site"
+	@echo "  make all          patch -> data -> graph -> graphs -> test -> sources -> site"
 	@echo "  make clean        Remove build output and extracted parquet"
 
 install:
@@ -63,6 +64,14 @@ data:
 graph:
 	$(PYTHON) build_ownership_graph.py
 
+# Stage 2b: render one ownership diagram per published owner into
+# reports/static/graphs/, which Evidence copies into the site verbatim.
+#
+# Requires Graphviz on PATH (brew install graphviz / apt-get install graphviz).
+# Unchanged diagrams are skipped, so reruns are fast; use --force to redraw.
+graphs:
+	$(PYTHON) build_owner_graphs.py
+
 test:
 	.venv/bin/inlaw inlaw_tests
 
@@ -84,7 +93,7 @@ publish:
 publish-dry:
 	$(PYTHON) publish_reports.py --dry-run
 
-all: patch data graph test sources site
+all: patch data graph graphs test sources site
 	@echo
 	@echo "Built. Preview it with 'make serve', publish it with 'make publish'."
 

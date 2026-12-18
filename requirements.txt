@@ -12,3 +12,13 @@ python-igraph>=0.11
 # Reads data_patches/owner_name_patch.yaml in apply_data_patch.py. The
 # corrections are declarative data, so they live in YAML rather than code.
 PyYAML>=6.0
+
+# NOT A PYTHON PACKAGE: build_owner_graphs.py shells out to Graphviz `dot`
+# and `twopi` to render the per-owner ownership diagrams. Install it with the
+# system package manager, not pip:
+#
+#     macOS          brew install graphviz
+#     Debian/Ubuntu  apt-get install graphviz
+#
+# The python `graphviz` wrapper is deliberately NOT used -- it only builds
+# command lines, and the DOT source here is generated directly.

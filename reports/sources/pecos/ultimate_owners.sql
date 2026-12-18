@@ -17,7 +17,17 @@ SELECT
     n_government,
     n_partnership,
     n_nonprofit,
+    -- Depth on the transitively reduced graph: the real hierarchy, after the
+    -- flattened restatements PECOS files as sibling rows are removed.
     max_ownership_depth,
+    -- Depth exactly as PECOS reported it. Published beside the corrected
+    -- figure so the change is visible rather than silent.
+    max_pecos_reported_depth,
+    median_effective_pct,
+    n_pct_exact,
+    n_pct_normalized,
+    n_pct_partial,
+    n_pct_unknown,
     is_private_equity,
     is_reit,
     is_holding_company,

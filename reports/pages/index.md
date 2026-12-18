@@ -72,6 +72,7 @@ select
     n_llc,
     n_government,
     n_nonprofit,
+    median_effective_pct,
     max_ownership_depth,
     '/owners/' || ultimate_owner_id as owner_link
 from pecos.ultimate_owners
@@ -90,6 +91,7 @@ order by n_provider_orgs desc, n_hospitals desc
   <Column id=n_llc title="LLC" fmt="#,##0" />
   <Column id=n_government title="Govt" fmt="#,##0" />
   <Column id=n_nonprofit title="Nonprofit" fmt="#,##0" />
+  <Column id=median_effective_pct title="Median stake" fmt="0.0" />
   <Column id=max_ownership_depth title="Depth" align=center />
 </DataTable>
 
@@ -106,8 +108,20 @@ several certified facilities.
 It is counted under *each* owner, so the `Orgs` column sums to more than the
 total number of hospitals.
 
-**Depth.** How many ownership hops PECOS recorded between the hospital and this
-owner.
+**Median stake.** The median effective ownership percentage this owner holds
+across its organizations — the product of the percentages at each step of the
+chain. Blank where no percentage could be computed honestly; roughly a third
+of relationships have no usable figure. Each owner page breaks this down.
+
+**Depth.** How many ownership hops separate the hospital from this owner,
+after removing the flattened restatements PECOS files as sibling rows.
+Because of that correction, chains three levels deep are now visible where
+the raw data appeared to stop at two.
+
+> 🔀 **The same chain does not always resolve the same way.** 270
+> organizations resolve to a different owner set than they themselves
+> disclosed, because PECOS filings are inconsistent with one another.
+> **[See where this happens](/consistency)**.
 
 **Individuals are excluded.** Only organization-to-organization ownership forms
 the chain. Physician owners and board members appear in the source data but are

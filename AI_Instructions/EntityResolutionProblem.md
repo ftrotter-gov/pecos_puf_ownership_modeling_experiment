@@ -85,6 +85,10 @@ one ultimate owner", and unresolved duplicates manufacture exactly that.
 
 ## Why the ownership graph looked "surprisingly" shallow
 
+**Status: PARTLY FIXED by transitive reduction in `build_ownership_graph.py`.**
+The diagnosis below was correct; the measured fix is at the end of this
+section.
+
 Max ownership depth is 2 and the filtered graph is a DAG. That is partly real
 and partly an artifact: PECOS records a hospital's owners as a **flat list** of
 direct (34) and indirect (35) parties, rather than as a parent-of-parent chain.
@@ -95,6 +99,103 @@ at ~100%.
 
 **Depth in this report measures how PECOS reported the structure, not how deep
 the real corporate structure goes.**
+
+### What transitive reduction recovered
+
+An edge A → C is **redundant** when a longer path A → … → C already exists: it
+is the flattened restatement of a chain PECOS reported sideways. Removing
+those recovers part of the real hierarchy.
+
+| | Count |
+| :--- | ---: |
+| Ownership edges | 8,894 |
+| Redundant (implied) edges removed | **351** |
+| Terminal owners before reduction | 2,307 |
+| Terminal owners after reduction | **2,307** — unchanged |
+
+Depth distribution over enrolled organizations:
+
+| Depth | As PECOS reported | After reduction |
+| ---: | ---: | ---: |
+| 0 | 112 | 112 |
+| 1 | 2,712 | 2,542 |
+| 2 | 100 | 255 |
+| 3 | 0 | **15** |
+
+The unchanged terminal-owner count is the safety proof: reduction only deletes
+an edge when an alternate path survives, so no organization can lose its last
+route upward and no new ultimate owner can be invented.
+`reduce_transitively()` raises if that invariant is ever violated, and
+`test_reduced_depth_not_shallower.py` pins it from the other side.
+
+Both figures are published — `ownership_depth` (reduced) beside
+`pecos_reported_depth` (raw) — so the correction is visible rather than
+silently replacing a number already in circulation.
+
+**This remains a lower bound.** Reduction can only recover structure disclosed
+*somewhere* in the file. Where CMS never recorded an intermediate relationship
+at all, nothing can infer it. The 231 organizations that list both a company
+and that company's known parent as co-equal owners are exactly the cases where
+the flattening was detectable; cases where only one level was ever filed are
+invisible.
+
+## The chain does not resolve consistently across hospitals
+
+A separate consequence of the same flat-list problem, measured here for the
+first time.
+
+The ownership graph is **global** but PECOS filings are **local**. An edge
+disclosed on one hospital's record changes how a *different* hospital's chain
+resolves, so the same corporate structure does not resolve identically
+depending on which hospital you start from.
+
+| | Count |
+| :--- | ---: |
+| Enrolled orgs with ≥1 organizational owner | 2,812 |
+| …resolved owner set ≠ disclosed owner set | **270 (9.6%)** |
+| …a disclosed owner was DEMOTED (owned elsewhere) | 270 |
+| …an owner was PROMOTED in, never disclosed here | 100 |
+| (child, parent) pairs disclosed on some orgs, omitted on others | **30** |
+
+Demotion is the *correct* behaviour — it is how a true ultimate owner is found
+— but these are precisely the rows whose answer depends on a filing made
+against an unrelated hospital. `ownership_consistency` records each one with
+the specific other organization whose filing caused it, so any row can be
+audited back to the responsible record.
+
+The worst single case: owner `2062320559` has parent `1355259755` named on one
+hospital's filing and omitted on eight others.
+
+## Ownership percentages are frequently impossible to compute
+
+Effective ownership along a chain is the product of the edge percentages,
+summed across independent paths. The arithmetic is standard; the inputs are
+not.
+
+| | Count |
+| :--- | ---: |
+| Ownership edges | 8,894 |
+| …with a role-34 (direct) percentage | 3,216 |
+| …with a role-35 (indirect) percentage | 5,334 |
+| …with **no percentage at all** | 595 (6.7%) |
+| …filed as both 34 and 35, **disagreeing** | 251 |
+| Orgs whose direct shares **sum above 100%** | **1,583** |
+
+Every computed figure therefore carries a confidence grade — `EXACT`,
+`NORMALIZED`, `PARTIAL`, `UNKNOWN` — and the last two store **NULL rather than
+a number**. Presenting a rescaled or imputed value as though CMS had filed it
+would be a fabrication.
+
+### A trap: CMS files literal zeros
+
+12 organizational ownership edges carry `0.00%`, all role 35, on relationships
+where the owner is plainly a genuine parent — `NORTON HEALTHCARE INC` over
+`NORTON - KINGS DAUGHTERS HEALTH INC`, for instance. Taken literally, that zero
+multiplies the whole chain to nothing and asserts that a real corporate parent
+owns zero.
+
+This was caught by `test_effective_percentage_in_range.py` on its first run.
+Filed zeros are now treated as *unusable* rather than as real values.
 
 ## What a fix requires
 
@@ -170,6 +271,13 @@ its overlap evidence, pruned of institutional investors.
   manufactures false joint ventures.
 - **Step 4 — external authority (SEC CIK, IRS EIN) — is not implemented.** It
   is the only way to be *right* rather than merely self-consistent.
+- **Depth is recovered only where the structure was disclosed.** Transitive
+  reduction finds the 351 flattened restatements that PECOS filed sideways; it
+  cannot invent a level CMS never recorded at all.
+- **Two thirds of effective percentages are unusable.** 5,850 of 10,267
+  owner/org pairs are `NORMALIZED` (computed through an organization whose
+  shares exceed 100%) and 3,047 are `UNKNOWN`. Only **1,370 are `EXACT`**.
+  Market-share statements built on these figures would be unsound.
 
 Owner-level counts are materially better than before, but should still not be
 quoted as authoritative market-concentration figures.

@@ -12,7 +12,7 @@ what makes individual checks easy to run and easy to find from a failure message
 Only pair two classes in one file if they are so tightly coupled that reading one
 without the other is confusing — and prefer splitting even then.
 
-Current state: **19 files, 19 classes.**
+Current state: **23 files, 23 classes.**
 
 ## Running them
 
@@ -73,10 +73,38 @@ and are specified by
 | `test_owner_duplicate_rate.py` | Exact-duplicate owner names stay within 1 point of the 2.28% post-patch baseline |
 | `test_data_patch_was_applied.py` | No owner ID merged away by `patched_data/` survives as an owner |
 
+### Inferred ownership: depth, percentages, and consistency
+
+These four cover the inference added on top of the raw resolution — the
+transitive reduction that recovers true hierarchy depth, the effective
+ownership percentages, and the published diagrams.
+
+| File | Asserts |
+| :--- | :------ |
+| `test_reduced_depth_not_shallower.py` | Transitive reduction deepens the hierarchy and never flattens it |
+| `test_effective_percentage_in_range.py` | Every computed effective percentage is within (0, 100] |
+| `test_ownership_consistency_baseline.py` | Chain-resolution divergence stays within 1 point of its 9.60% baseline |
+| `test_owner_graph_svg_exists.py` | Every published ultimate owner has a rendered SVG diagram |
+
+`test_owner_graph_svg_exists.py` is the only check here that reads the
+**filesystem**, because the thing it protects is a published file rather than
+a table. A missing SVG renders as a broken image on a page that is otherwise
+perfect, with nothing in the browser console to explain it — a failure that
+would otherwise be found by a reader rather than by the suite. It also queries
+the engine directly, since `InLaw.sql_to_gx_df()` exposes only `expect_*`
+methods and offers no way to read column values back.
+
 The first five assert zero rather than guarding a baseline: they check pipeline
 logic, not defects inherited from CMS. Two caught real bugs during
 development — intermediate holding companies being counted as provider
 organizations, and hospitals resolving to themselves through self-ownership.
+
+`test_effective_percentage_in_range.py` caught a third: CMS files a literal
+`0.00%` on 12 organizational ownership edges, including role-35 rows where
+the owner is plainly a genuine parent (`NORTON HEALTHCARE INC` over `NORTON -
+KINGS DAUGHTERS HEALTH INC`). Multiplying a chain through that zero asserted
+that a real corporate parent owns nothing. A filed zero is now treated as
+*unusable* rather than as a real value.
 
 `test_owner_duplicate_rate.py` is the exception, and is a **regression guard**
 in the same style as the CCN and role-34 checks. Owner de-duplication is not
@@ -125,7 +153,17 @@ Whether to truncate or reject them is the open decision in §7; the pipeline
 currently passes them through untouched, which means `substr(CCN, 3, 1)` still
 reads position 3 for the special-unit exclusion.
 
-**The whole suite currently passes** (19 of 19), including the regex check that
+**Chain-resolution divergence — tolerated at a baseline rate.**
+The ownership graph is global but PECOS filings are local, so an edge
+disclosed on one hospital's record changes how another hospital's chain
+resolves. On the 2026.07.31 snapshot **9.60%** of enrolled organizations with
+an organizational owner (270 of 2,812) resolve to a different owner set than
+they themselves disclosed. This is inherent to the source data, so
+`test_ownership_consistency_baseline.py` fails only above **10.60%**. Every
+affected row is published on the [consistency
+page](../reports/pages/consistency.md) rather than hidden.
+
+**The whole suite currently passes** (23 of 23), including the regex check that
 pins the deliberate CMS misspellings (`GOVERMENT`, `GOVENMENTAL`, `GOVERNEMNT`,
 `DIVISON`). A failure now means something actually changed.
 

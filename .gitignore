@@ -19,6 +19,8 @@ reports/node_modules/
 reports/.evidence/
 reports/build/
 reports/static/data/
+# Per-owner ownership diagrams from `make graphs`. Derived, ~18 MB.
+reports/static/graphs/
 
 # Worktree used by publish_reports.sh to check out gh_reports_branch. It is a
 # transient checkout, never source.

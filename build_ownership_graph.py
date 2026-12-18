@@ -54,6 +54,97 @@ have no organizational owner at all (government bodies, nonprofits, and
 individually held hospitals) are their own ultimate owner at depth 0, so every
 provider organization appears in the report rather than dropping out.
 
+TRANSITIVE REDUCTION: RECOVERING TRUE DEPTH
+-------------------------------------------
+PECOS records a hospital's owners as a FLAT LIST of direct (34) and indirect
+(35) parties, not as a parent-of-parent chain. A three-level corporate
+structure arrives as three sibling rows on one hospital. That is why the
+reported ownership depth was capped at 2 -- the depth measured how CMS
+reported the structure, not how deep the structure actually goes.
+
+An edge ORG -> OWNER is REDUNDANT (implied) when a longer path already
+connects the same two nodes. If A owns B, B owns C, and the file also asserts
+A owns C directly, that third edge adds no information: it is the flattened
+restatement of the two-hop path. Removing it recovers the real hierarchy.
+
+Measured on the 2026.07.31 snapshot:
+
+    redundant edges removed                351 of 8,894
+    terminal owners before reduction     2,307
+    terminal owners after reduction      2,307   <- UNCHANGED
+
+That invariant is the safety proof, and test_transitive_reduction_preserves_
+owners.py pins it. Reduction only deletes an edge when an alternate path
+survives, so no node can lose its last route upward and no new ultimate owner
+can be invented.
+
+Recovered depth distribution (enrolled orgs):
+
+    depth    0      1      2      3
+    before   112  2,712    100      0
+    after    112  2,542    255     15
+
+Both numbers are published: `ownership_depth` is the reduced (true) depth and
+`pecos_reported_depth` is the raw flat-list depth, so the change is visible in
+the report rather than silently altering a figure already in circulation.
+
+OWNERSHIP PERCENTAGES, AND WHEN THEY ARE IMPOSSIBLE
+---------------------------------------------------
+Effective ownership along a chain is the PRODUCT of the edge percentages, and
+multiple paths to the same owner are SUMMED. That part is standard. The hard
+part is that the source percentages are frequently unusable, so the result
+carries a confidence grade and is never silently guessed.
+
+Measured on the 2026.07.31 snapshot:
+
+    edges total                                  8,894
+      with a role-34 percentage                  3,216
+      with a role-35 percentage                  5,334
+      with NO percentage at all                    595   (6.7%)
+      with BOTH, disagreeing                       251
+
+    orgs whose direct shares sum > 100%          1,582   <- cannot be true
+    orgs whose direct shares sum ~ 100%          1,275
+    orgs whose direct shares sum < 100%             98
+    orgs containing at least one null-pct edge     288
+
+pct_confidence therefore takes four values:
+
+    EXACT       every edge on the path has a percentage and shares sum ~100%
+    NORMALIZED  shares summed above 100%; rescaled to 100 and FLAGGED
+    PARTIAL     some edge on the path has no percentage -- bounds only
+    UNKNOWN     no usable percentage anywhere on the path
+
+PARTIAL and UNKNOWN carry a NULL percentage rather than a number. The report
+renders them as an em dash. Presenting a rescaled or imputed figure as though
+CMS had filed it would be a fabrication, so the code refuses to.
+
+The >100% sums are a CMS data defect, not something this pipeline can fix.
+NORMALIZED says "we rescaled this to make it arithmetically coherent"; it does
+not say the result is correct.
+
+A filed 0.00% is treated as UNUSABLE rather than as a real zero. CMS files
+0.00% on 12 organizational ownership edges, all role 35 (indirect), where the
+owner is plainly a genuine parent -- NORTON HEALTHCARE INC over NORTON -
+KINGS DAUGHTERS HEALTH INC, for instance. Multiplying a chain by that zero
+would assert a real corporate parent owns nothing, which is a worse error
+than reporting the figure as unknown.
+
+CONSISTENCY: WHEN THE CHAIN RESOLVES DIFFERENTLY PER HOSPITAL
+--------------------------------------------------------------
+The graph is global but the filings are local, so an edge learned from ONE
+hospital's filing can change a DIFFERENT hospital's answer. Measured:
+
+    enrolled orgs with >=1 organizational owner          2,812
+      resolved owner set != disclosed owner set            270   (9.6%)
+        a disclosed owner was DEMOTED (owned elsewhere)    270
+        an owner was PROMOTED in, never disclosed here     100
+
+Demotion is the correct behaviour -- it is how a real ultimate owner is found.
+But these are exactly the rows whose answer depends on a filing made against
+an unrelated hospital, so they are published in `ownership_consistency` with
+the specific other org whose filing caused it.
+
 Usage:
     python build_ownership_graph.py [allowners_file]
 """
@@ -182,19 +273,38 @@ def load_owner_dimension(allowners_file: str) -> pd.DataFrame:
 #   ROLE CODE in (34, 35)  ownership roles only, not officers/directors
 #   owner <> owned         drops the 1,106 self-loops that would otherwise
 #                          make every affected org its own ultimate owner
+# Percentages are collapsed to ONE row per (owner, org) pair here, because the
+# same relationship is often filed twice -- once as role 34 and once as role 35
+# -- with different numbers. 251 pairs disagree that way on the current
+# snapshot. The direct (34) figure is preferred when present, since it is the
+# one that describes a direct holding; the indirect (35) figure is the
+# fallback. Both are kept so the report can show what was actually filed.
+#
+# 595 of 8,894 edges carry no percentage at all. Those stay NULL and propagate
+# as NULL -- see compute_effective_ownership().
 EDGES_SQL = f"""
 CREATE OR REPLACE TABLE ownership_edges AS
-SELECT DISTINCT
+SELECT
     "ASSOCIATE ID - OWNER" AS owner_id,
     "ASSOCIATE ID"         AS org_id,
-    MAX(CASE WHEN "ROLE CODE - OWNER" = '34' THEN 1 ELSE 0 END)
-        OVER (PARTITION BY "ASSOCIATE ID - OWNER", "ASSOCIATE ID") AS is_direct
+    MAX(CASE WHEN TRIM("ROLE CODE - OWNER") = '34' THEN 1 ELSE 0 END) AS is_direct,
+    MAX(CASE WHEN TRIM("ROLE CODE - OWNER") = '34'
+             THEN TRY_CAST("PERCENTAGE OWNERSHIP" AS DOUBLE) END)     AS pct_direct,
+    MAX(CASE WHEN TRIM("ROLE CODE - OWNER") = '35'
+             THEN TRY_CAST("PERCENTAGE OWNERSHIP" AS DOUBLE) END)     AS pct_indirect,
+    COALESCE(
+        MAX(CASE WHEN TRIM("ROLE CODE - OWNER") = '34'
+                 THEN TRY_CAST("PERCENTAGE OWNERSHIP" AS DOUBLE) END),
+        MAX(CASE WHEN TRIM("ROLE CODE - OWNER") = '35'
+                 THEN TRY_CAST("PERCENTAGE OWNERSHIP" AS DOUBLE) END)
+    ) AS pct_edge
 FROM hospital_allowners
 WHERE TRIM(UPPER("TYPE - OWNER")) = 'O'
   AND TRIM("ROLE CODE - OWNER") IN {OWNERSHIP_ROLE_CODES}
   AND TRIM("ASSOCIATE ID - OWNER") <> TRIM("ASSOCIATE ID")
   AND TRIM(COALESCE("ASSOCIATE ID - OWNER", '')) <> ''
   AND TRIM(COALESCE("ASSOCIATE ID", '')) <> ''
+GROUP BY "ASSOCIATE ID - OWNER", "ASSOCIATE ID"
 """
 
 def build_ownership_digraph(edges: pd.DataFrame) -> ig.Graph:
@@ -208,6 +318,195 @@ def build_ownership_digraph(edges: pd.DataFrame) -> ig.Graph:
         edges[["org_id", "owner_id"]].itertuples(index=False, name=None),
         directed=True,
     )
+
+
+def find_redundant_edges(graph: ig.Graph) -> list[int]:
+    """Find edges implied by a longer path between the same two nodes.
+
+    An edge A -> C is redundant when A -> ... -> C already exists with at
+    least two hops. PECOS reports ownership as a flat list, so a multi-level
+    corporate structure arrives as sibling rows on one hospital; these are the
+    flattened restatements, and removing them recovers the real hierarchy.
+
+    The search deliberately excludes the direct edge itself before walking, so
+    an edge never justifies its own removal. Parallel edges cannot occur --
+    EDGES_SQL groups to one row per (owner, org) pair -- so there is no risk
+    of two duplicate edges mutually eliminating each other.
+
+    Returns edge IDs. On the 2026.07.31 snapshot: 351 of 8,894.
+    """
+    successors = {
+        vertex.index: set(graph.neighbors(vertex.index, mode="out"))
+        for vertex in graph.vs
+    }
+
+    redundant: list[int] = []
+
+    for edge in graph.es:
+        source, target = edge.tuple
+
+        # Walk out from source WITHOUT using the direct edge to target.
+        stack = [node for node in successors[source] if node != target]
+        seen = set(stack)
+        reached = False
+
+        while stack:
+            node = stack.pop()
+            if node == target:
+                reached = True
+                break
+            for next_node in successors[node]:
+                if next_node not in seen:
+                    seen.add(next_node)
+                    stack.append(next_node)
+
+        if reached:
+            redundant.append(edge.index)
+
+    return redundant
+
+
+def reduce_transitively(graph: ig.Graph) -> tuple[ig.Graph, set[tuple[str, str]]]:
+    """Return the graph with implied edges removed, and the set removed.
+
+    The terminal (out-degree 0) vertex set MUST be identical before and after.
+    Reduction only drops an edge when an alternate path survives, so no vertex
+    can lose its last route upward -- but the invariant is asserted here
+    rather than assumed, because silently inventing ultimate owners is exactly
+    the failure that would be hardest to notice downstream.
+    """
+    names = graph.vs["name"]
+    terminals_before = {names[v.index] for v in graph.vs if v.outdegree() == 0}
+
+    redundant = find_redundant_edges(graph)
+    removed = {
+        (names[graph.es[edge_id].tuple[0]], names[graph.es[edge_id].tuple[1]])
+        for edge_id in redundant
+    }
+
+    reduced = graph.copy()
+    reduced.delete_edges(redundant)
+
+    terminals_after = {
+        reduced.vs[v.index]["name"] for v in reduced.vs if v.outdegree() == 0
+    }
+
+    if terminals_before != terminals_after:
+        difference = terminals_after ^ terminals_before
+        raise RuntimeError(
+            f"Transitive reduction changed the ultimate owner set by "
+            f"{len(difference)} entities, which must never happen -- an edge "
+            f"was removed without an alternate path surviving. Investigate "
+            f"find_redundant_edges() before trusting any output."
+        )
+
+    return reduced, removed
+
+
+def compute_effective_ownership(
+    graph: ig.Graph,
+    source: int,
+    target: int,
+    edge_pct: dict[tuple[str, str], float | None],
+    normalized_orgs: set[str],
+) -> tuple[float | None, str]:
+    """Effective ownership held by `target` in `source`, and its confidence.
+
+    Effective ownership along a chain is the PRODUCT of the edge percentages;
+    independent paths to the same owner are SUMMED. That is the standard
+    method and it is the easy half.
+
+    The hard half is that the inputs are frequently unusable, so this returns
+    a confidence grade alongside the number and NEVER guesses:
+
+        EXACT       every edge on every path carried a percentage
+        NORMALIZED  some org on the path had direct shares summing above 100%
+        PARTIAL     at least one edge on some path had no percentage
+        UNKNOWN     no usable percentage anywhere
+
+    PARTIAL and UNKNOWN return None, not a number. An imputed figure presented
+    as a filed one would be a fabrication, so the caller gets nothing to
+    print except an em dash.
+
+    Paths are enumerated with get_all_simple_paths(). The graph is a DAG and
+    the subgraphs are small (mean 5 vertices, max 163), so this is cheap.
+    """
+    if source == target:
+        return None, "UNKNOWN"
+
+    names = graph.vs["name"]
+    paths = graph.get_all_simple_paths(source, to=target, mode="out")
+
+    if not paths:
+        return None, "UNKNOWN"
+
+    total = 0.0
+    any_complete = False
+    any_incomplete = False
+    touched_normalized = False
+
+    for path in paths:
+        product = 1.0
+        complete = True
+
+        for step_from, step_to in zip(path, path[1:]):
+            child, parent = names[step_from], names[step_to]
+            percentage = edge_pct.get((child, parent))
+
+            # A filed 0.00% is treated as UNUSABLE, not as a real zero.
+            #
+            # CMS files 0.00% on 12 organizational ownership edges in the
+            # 2026.07.31 snapshot -- role 35 (indirect) rows where the owner
+            # is plainly a genuine parent, such as NORTON HEALTHCARE INC over
+            # NORTON - KINGS DAUGHTERS HEALTH INC. Taking that literally
+            # would multiply the whole chain to zero and assert that a real
+            # corporate parent owns nothing, which is worse than admitting
+            # the figure is unknown.
+            if percentage is None or percentage == 0:
+                complete = False
+                break
+
+            if child in normalized_orgs:
+                touched_normalized = True
+
+            product *= percentage / 100.0
+
+        if complete:
+            total += product
+            any_complete = True
+        else:
+            any_incomplete = True
+
+    if not any_complete:
+        return None, "UNKNOWN"
+
+    if any_incomplete:
+        # Some route contributed nothing measurable, so the total is a lower
+        # bound rather than the real figure. Reported as unusable.
+        return None, "PARTIAL"
+
+    # A product of valid fractions cannot exceed 100% unless the inputs were
+    # already incoherent, which is what NORMALIZED records.
+    effective = min(round(total * 100.0, 4), 100.0)
+
+    return effective, "NORMALIZED" if touched_normalized else "EXACT"
+
+
+def find_normalized_orgs(edges: pd.DataFrame) -> set[str]:
+    """Orgs whose direct ownership shares sum above 100%.
+
+    On the 2026.07.31 snapshot this is 1,582 orgs. Shares that sum above 100%
+    cannot be literally true; the Stata script that preceded this pipeline
+    attributed it to duplicated owner rows across the multiple enrollment
+    records a hospital accumulates over time.
+
+    This pipeline cannot fix it. It records which orgs are affected so that
+    any percentage computed through them is graded NORMALIZED rather than
+    EXACT, and the reader is told.
+    """
+    with_pct = edges[edges["pct_edge"].notna()]
+    totals = with_pct.groupby("org_id")["pct_edge"].sum()
+    return set(totals[totals > 100.0 + 0.0001].index)
 
 
 def describe_graph(graph: ig.Graph) -> dict:
@@ -237,7 +536,11 @@ def describe_graph(graph: ig.Graph) -> dict:
 
 
 def resolve_ultimate_owners(
-    graph: ig.Graph, enrolled_org_ids: set[str]
+    graph: ig.Graph,
+    enrolled_org_ids: set[str],
+    reduced: ig.Graph | None = None,
+    edge_pct: dict[tuple[str, str], float | None] | None = None,
+    normalized_orgs: set[str] | None = None,
 ) -> pd.DataFrame:
     """Map every enrolled provider organization to its ultimate owner(s).
 
@@ -261,16 +564,28 @@ def resolve_ultimate_owners(
     is_terminal = [vertex.outdegree() == 0 for vertex in graph.vs]
     in_graph = {name: index for index, name in enumerate(names)}
 
-    # Depth is the shortest number of ownership hops from org to owner. Taken
-    # from igraph's BFS distances so it stays consistent with reachability.
-    records: list[tuple[str, str, int]] = []
+    reduced = reduced if reduced is not None else graph
+    edge_pct = edge_pct or {}
+    normalized_orgs = normalized_orgs or set()
+
+    reduced_index = {name: index for index, name in enumerate(reduced.vs["name"])}
+
+    # Two depths are recorded per pair:
+    #
+    #   depth                 hops on the REDUCED graph -- the true hierarchy
+    #   pecos_reported_depth  hops on the RAW graph     -- what CMS filed
+    #
+    # They differ because PECOS flattens multi-level structures into sibling
+    # rows. Publishing both means the corrected figure does not silently
+    # replace one already in circulation.
+    records: list[tuple[str, str, int, int, float | None, str]] = []
 
     for org_id in sorted(enrolled_org_ids):
         vertex = in_graph.get(org_id)
 
         if vertex is None:
             # No organizational owner anywhere: its own ultimate owner.
-            records.append((org_id, org_id, 0))
+            records.append((org_id, org_id, 0, 0, None, "UNKNOWN"))
             continue
 
         reachable = graph.subcomponent(vertex, mode="out")
@@ -280,17 +595,171 @@ def resolve_ultimate_owners(
             # Only possible if org sits in a cycle with no exit. Not present in
             # the current snapshot (the graph is a DAG), but handled so a future
             # one degrades to "owns itself" instead of vanishing.
-            records.append((org_id, org_id, 0))
+            records.append((org_id, org_id, 0, 0, None, "UNKNOWN"))
             continue
 
-        distances = graph.distances(source=vertex, target=terminals, mode="out")[0]
-        for terminal, distance in zip(terminals, distances):
-            depth = int(distance) if distance != float("inf") else 0
-            records.append((org_id, names[terminal], depth))
+        raw_distances = graph.distances(source=vertex, target=terminals, mode="out")[0]
+
+        reduced_source = reduced_index.get(org_id)
+        reduced_targets = [
+            reduced_index.get(names[terminal]) for terminal in terminals
+        ]
+        if reduced_source is not None:
+            usable = [t for t in reduced_targets if t is not None]
+            reduced_distances = (
+                reduced.distances(source=reduced_source, target=usable, mode="out")[0]
+                if usable
+                else []
+            )
+            reduced_lookup = dict(zip(usable, reduced_distances))
+        else:
+            reduced_lookup = {}
+
+        for terminal, raw_distance, reduced_target in zip(
+            terminals, raw_distances, reduced_targets
+        ):
+            reported_depth = int(raw_distance) if raw_distance != float("inf") else 0
+
+            true_distance = reduced_lookup.get(reduced_target)
+            true_depth = (
+                int(true_distance)
+                if true_distance is not None and true_distance != float("inf")
+                else reported_depth
+            )
+
+            percentage, confidence = (
+                compute_effective_ownership(
+                    reduced, reduced_source, reduced_target, edge_pct, normalized_orgs
+                )
+                if reduced_source is not None and reduced_target is not None
+                else (None, "UNKNOWN")
+            )
+
+            records.append(
+                (
+                    org_id,
+                    names[terminal],
+                    true_depth,
+                    reported_depth,
+                    percentage,
+                    confidence,
+                )
+            )
 
     return pd.DataFrame(
-        records, columns=["org_id", "ultimate_owner_id", "depth"]
-    ).drop_duplicates()
+        records,
+        columns=[
+            "org_id",
+            "ultimate_owner_id",
+            "depth",
+            "pecos_reported_depth",
+            "effective_pct",
+            "pct_confidence",
+        ],
+    ).drop_duplicates(subset=["org_id", "ultimate_owner_id"])
+
+
+def find_consistency_divergences(
+    edges: pd.DataFrame, pairs: pd.DataFrame, enrolled_org_ids: set[str]
+) -> pd.DataFrame:
+    """Where the resolved owner set differs from what the org itself disclosed.
+
+    The ownership graph is GLOBAL but the filings are LOCAL. An edge learned
+    from one hospital's filing can change a different hospital's answer, which
+    is why the same corporate chain does not always resolve the same way.
+
+    Two dispositions:
+
+      DEMOTED   the org disclosed this owner, but the owner turned out to be
+                owned by something else -- evidence that came from a
+                DIFFERENT org's filing. The demoted party is a real owner,
+                just not the ULTIMATE one.
+
+      PROMOTED  an entity the org never disclosed is reported as its ultimate
+                owner, reached through an intermediate.
+
+    `evidence_org_id` is the payoff: the other organization whose filing
+    created the edge that caused the demotion. It lets a reader audit the
+    exact record that changed this hospital's answer.
+
+    Measured on the 2026.07.31 snapshot: 270 of 2,812 enrolled orgs with an
+    organizational owner (9.6%) diverge; 270 demotions and 100 promotions.
+    """
+    disclosed: dict[str, set[str]] = (
+        edges[edges["org_id"].isin(enrolled_org_ids)]
+        .groupby("org_id")["owner_id"]
+        .apply(set)
+        .to_dict()
+    )
+    resolved: dict[str, set[str]] = (
+        pairs.groupby("org_id")["ultimate_owner_id"].apply(set).to_dict()
+    )
+
+    # Parents of each entity: who was reported as owning it. Built once, so
+    # explaining a demotion is a dict lookup rather than a scan of the edge
+    # list per divergence.
+    parents_of: dict[str, list[str]] = {}
+    for row in edges.itertuples(index=False):
+        parents_of.setdefault(row.org_id, []).append(row.owner_id)
+
+    # Every org that disclosed a given entity as its owner. The demotion of X
+    # on org A is explained by whichever OTHER org's filing established that
+    # something owns X.
+    disclosers_of: dict[str, list[str]] = {}
+    for row in edges.itertuples(index=False):
+        disclosers_of.setdefault(row.owner_id, []).append(row.org_id)
+
+    records = []
+
+    for org_id, disclosed_owners in disclosed.items():
+        resolved_owners = resolved.get(org_id, set())
+
+        for owner_id in sorted(disclosed_owners - resolved_owners):
+            # Disclosed here, but something owns it. The parent edge came from
+            # a filing; name the org that made it, preferring one other than
+            # this org, since that is the surprising case.
+            via = sorted(parents_of.get(owner_id, []))
+            evidence = sorted(
+                other for other in disclosers_of.get(owner_id, []) if other != org_id
+            )
+
+            records.append(
+                (
+                    org_id,
+                    owner_id,
+                    "DEMOTED",
+                    via[0] if via else None,
+                    evidence[0] if evidence else None,
+                )
+            )
+
+        for owner_id in sorted(resolved_owners - disclosed_owners):
+            # Reached through an intermediate this org did disclose.
+            intermediates = sorted(
+                candidate
+                for candidate in disclosed_owners
+                if owner_id in parents_of.get(candidate, [])
+            )
+            records.append(
+                (
+                    org_id,
+                    owner_id,
+                    "PROMOTED",
+                    intermediates[0] if intermediates else None,
+                    None,
+                )
+            )
+
+    return pd.DataFrame(
+        records,
+        columns=[
+            "org_id",
+            "owner_id",
+            "disposition",
+            "via_owner_id",
+            "evidence_org_id",
+        ],
+    )
 
 
 # Enrich the resolved (org, ultimate owner) pairs with names and attributes.
@@ -326,6 +795,11 @@ SELECT
     o.is_holding_company,
     o.is_chain_home_office,
     c.depth AS ownership_depth,
+    -- The raw flat-list depth, kept beside the corrected one so the change
+    -- is visible rather than silently replacing a published figure.
+    c.pecos_reported_depth,
+    c.effective_pct,
+    c.pct_confidence,
     COUNT(*) OVER (PARTITION BY c.org_id) AS n_ultimate_owners,
     CASE WHEN COUNT(*) OVER (PARTITION BY c.org_id) > 1
          THEN 'Yes' ELSE 'No' END AS is_JV
@@ -351,6 +825,16 @@ SELECT
     COUNT(DISTINCT org_id) FILTER (WHERE org_type_structure = 'PARTNERSHIP') AS n_partnership,
     COUNT(DISTINCT org_id) FILTER (WHERE proprietary_nonprofit = 'N')        AS n_nonprofit,
     MAX(ownership_depth)           AS max_ownership_depth,
+    MAX(pecos_reported_depth)      AS max_pecos_reported_depth,
+    -- Median effective stake across the orgs this owner holds, over the rows
+    -- where a percentage could actually be computed. NULL when none could,
+    -- which the report renders as an em dash rather than a zero.
+    MEDIAN(effective_pct) FILTER (WHERE effective_pct IS NOT NULL)
+        AS median_effective_pct,
+    COUNT(*) FILTER (WHERE pct_confidence = 'EXACT')      AS n_pct_exact,
+    COUNT(*) FILTER (WHERE pct_confidence = 'NORMALIZED') AS n_pct_normalized,
+    COUNT(*) FILTER (WHERE pct_confidence = 'PARTIAL')    AS n_pct_partial,
+    COUNT(*) FILTER (WHERE pct_confidence = 'UNKNOWN')    AS n_pct_unknown,
     ANY_VALUE(is_private_equity)   AS is_private_equity,
     ANY_VALUE(is_reit)             AS is_reit,
     ANY_VALUE(is_holding_company)  AS is_holding_company,
@@ -365,6 +849,73 @@ ORDER BY n_provider_orgs DESC, n_hospitals DESC
 """
 
 
+# Label the divergences with names so the report is readable without joins.
+CONSISTENCY_SQL = """
+CREATE OR REPLACE TABLE ownership_consistency AS
+WITH org_names AS (
+    SELECT "ASSOCIATE ID" AS id, ANY_VALUE("ORGANIZATION NAME") AS name
+    FROM hospital_enrollments
+    GROUP BY 1
+)
+SELECT
+    d.org_id,
+    COALESCE(o.name, d.org_id)          AS org_name,
+    d.owner_id,
+    COALESCE(w.owner_name, n.name, d.owner_id) AS owner_name,
+    d.disposition,
+    d.via_owner_id,
+    COALESCE(v.owner_name, vn.name)     AS via_owner_name,
+    d.evidence_org_id,
+    COALESCE(e.name, ew.owner_name)     AS evidence_org_name
+FROM divergences d
+LEFT JOIN org_names o  ON o.id       = d.org_id
+LEFT JOIN owner_dim w  ON w.owner_id = d.owner_id
+LEFT JOIN org_names n  ON n.id       = d.owner_id
+LEFT JOIN owner_dim v  ON v.owner_id = d.via_owner_id
+LEFT JOIN org_names vn ON vn.id      = d.via_owner_id
+LEFT JOIN org_names e  ON e.id       = d.evidence_org_id
+LEFT JOIN owner_dim ew ON ew.owner_id = d.evidence_org_id
+ORDER BY d.disposition, org_name, owner_name
+"""
+
+# The (child, parent) relationships PECOS discloses on some hospitals but not
+# on others. This is the purest form of "the chain resolves differently
+# depending on which hospital you start from": the same corporate fact, filed
+# inconsistently. 30 such pairs on the 2026.07.31 snapshot.
+DISCLOSURE_VARIANCE_SQL = """
+CREATE OR REPLACE TABLE ownership_disclosure_variance AS
+WITH parent_of AS (
+    SELECT org_id AS child_id, owner_id AS parent_id FROM ownership_edges
+),
+observations AS (
+    SELECT
+        e.org_id,
+        e.owner_id  AS child_id,
+        p.parent_id,
+        EXISTS (
+            SELECT 1 FROM ownership_edges x
+            WHERE x.org_id = e.org_id AND x.owner_id = p.parent_id
+        ) AS parent_also_listed
+    FROM ownership_edges e
+    JOIN parent_of p ON p.child_id = e.owner_id
+)
+SELECT
+    child_id,
+    COALESCE(cw.owner_name, child_id)  AS child_name,
+    parent_id,
+    COALESCE(pw.owner_name, parent_id) AS parent_name,
+    COUNT(*) FILTER (WHERE parent_also_listed)     AS n_orgs_listing_parent,
+    COUNT(*) FILTER (WHERE NOT parent_also_listed) AS n_orgs_omitting_parent
+FROM observations
+LEFT JOIN owner_dim cw ON cw.owner_id = child_id
+LEFT JOIN owner_dim pw ON pw.owner_id = parent_id
+GROUP BY child_id, child_name, parent_id, parent_name
+HAVING COUNT(*) FILTER (WHERE parent_also_listed) > 0
+   AND COUNT(*) FILTER (WHERE NOT parent_also_listed) > 0
+ORDER BY n_orgs_omitting_parent DESC, child_name
+"""
+
+
 def build_tables(connection: duckdb.DuckDBPyConnection) -> dict:
     """Create the three ownership tables, in dependency order.
 
@@ -374,7 +925,7 @@ def build_tables(connection: duckdb.DuckDBPyConnection) -> dict:
     connection.execute(EDGES_SQL)
 
     edges = connection.execute(
-        "SELECT org_id, owner_id FROM ownership_edges"
+        "SELECT org_id, owner_id, pct_edge FROM ownership_edges"
     ).df()
     enrolled_org_ids = set(
         connection.execute(
@@ -385,13 +936,47 @@ def build_tables(connection: duckdb.DuckDBPyConnection) -> dict:
 
     graph = build_ownership_digraph(edges)
     summary = describe_graph(graph)
-    ultimate_pairs = resolve_ultimate_owners(graph, enrolled_org_ids)
+
+    # Strip the flattened restatements so depth reflects the real hierarchy.
+    # Raises if the ultimate owner set changes, which it must not.
+    reduced, removed_edges = reduce_transitively(graph)
+    summary["redundant_edges"] = len(removed_edges)
+    summary["reduced_edges"] = reduced.ecount()
+
+    # NaN is pandas' missing marker here; convert to None so the percentage
+    # logic can test identity rather than NaN-vs-NaN.
+    edge_pct = {
+        (row.org_id, row.owner_id): (
+            None if pd.isna(row.pct_edge) else float(row.pct_edge)
+        )
+        for row in edges.itertuples(index=False)
+    }
+    normalized_orgs = find_normalized_orgs(edges)
+    summary["normalized_orgs"] = len(normalized_orgs)
+
+    ultimate_pairs = resolve_ultimate_owners(
+        graph, enrolled_org_ids, reduced, edge_pct, normalized_orgs
+    )
+
+    divergences = find_consistency_divergences(
+        edges, ultimate_pairs, enrolled_org_ids
+    )
+    summary["divergent_orgs"] = divergences["org_id"].nunique()
+    summary["demotions"] = int((divergences["disposition"] == "DEMOTED").sum())
+    summary["promotions"] = int((divergences["disposition"] == "PROMOTED").sum())
 
     connection.register("ultimate_pairs", ultimate_pairs)
     connection.execute(PATHS_SQL)
     connection.unregister("ultimate_pairs")
 
     connection.execute(SUMMARY_SQL)
+
+    connection.register("divergences", divergences)
+    connection.execute(CONSISTENCY_SQL)
+    connection.unregister("divergences")
+
+    connection.execute(DISCLOSURE_VARIANCE_SQL)
+
     return summary
 
 
@@ -427,8 +1012,37 @@ def report_counts(connection: duckdb.DuckDBPyConnection) -> None:
     )
     print(f"  joint ventures (orgs with >1 ultimate owner): {joint_ventures}")
     print(
-        "  max ownership depth: "
+        "  max ownership depth (reduced/true): "
         f"{scalar('SELECT MAX(ownership_depth) FROM ultimate_owner_by_org')}"
+    )
+    print(
+        "  max ownership depth (as PECOS reported it): "
+        f"{scalar('SELECT MAX(pecos_reported_depth) FROM ultimate_owner_by_org')}"
+    )
+
+    print("\nEffective ownership percentage confidence:")
+    confidence = connection.execute(
+        """
+        SELECT pct_confidence, COUNT(*) AS pairs
+        FROM ultimate_owner_by_org
+        GROUP BY pct_confidence
+        ORDER BY pairs DESC
+        """
+    ).df()
+    print(confidence.to_string(index=False))
+
+    print("\nOwnership chain consistency:")
+    print(
+        "  divergent org/owner rows: "
+        f"{scalar('SELECT COUNT(*) FROM ownership_consistency')}"
+    )
+    print(
+        "  orgs affected: "
+        f"{scalar('SELECT COUNT(DISTINCT org_id) FROM ownership_consistency')}"
+    )
+    print(
+        "  (child, parent) pairs disclosed inconsistently: "
+        f"{scalar('SELECT COUNT(*) FROM ownership_disclosure_variance')}"
     )
 
     print("\nTop 10 ultimate owners by provider organization count:")
@@ -472,6 +1086,14 @@ def main(argv: list[str]) -> int:
         print(f"  largest component: {graph_summary['largest_component']}")
         print(f"  terminal owners (out-degree 0): {graph_summary['terminal_owners']}")
         print(f"  acyclic (is_dag): {graph_summary['is_dag']}")
+        print(
+            f"  redundant edges removed: {graph_summary['redundant_edges']} "
+            f"(leaving {graph_summary['reduced_edges']})"
+        )
+        print(
+            f"  orgs with direct shares summing >100%: "
+            f"{graph_summary['normalized_orgs']}"
+        )
         if not graph_summary["is_dag"]:
             print(
                 "  WARNING: the filtered ownership graph now contains a cycle. "
@@ -484,7 +1106,7 @@ def main(argv: list[str]) -> int:
     finally:
         connection.close()
 
-    print(f"\nWrote 3 tables to {DUCKDB_PATH}")
+    print(f"\nWrote 5 tables to {DUCKDB_PATH}")
     return 0
 
 

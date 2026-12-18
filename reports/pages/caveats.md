@@ -65,16 +65,83 @@ as a joint venture** purely because its owner still appears more than once.
 
 Treat it as *"multiple ownership records"*, not *"multiple owners"*.
 
-## 4. Depth measures reporting, not corporate structure
-
-Maximum ownership depth is **2**, which understates real corporate hierarchies.
+## 4. Depth is partly reconstructed
 
 PECOS records a hospital's direct (role 34) and indirect (role 35) parties as
-a **flat list**, not as a parent-of-parent chain. Five levels of one corporate
-hierarchy arrive as five siblings at depth 1. So depth describes *how CMS
-recorded the structure*, not how deep it actually goes.
+a **flat list**, not as a parent-of-parent chain. Several levels of one
+corporate hierarchy arrive as siblings at depth 1, which is why the depth CMS
+reports never exceeds **2**.
 
-## 5. Hospitals only
+The pipeline now reconstructs part of the real hierarchy by removing edges
+that a longer path already implies: if A owns B and B owns C, an additional
+direct A → C edge is a flattened restatement and is dropped. **351 of 8,894
+edges** are redundant in this way, and removing them recovers chains three
+levels deep:
+
+| Depth | As CMS reported | Reconstructed |
+| ---: | ---: | ---: |
+| 0 | 112 | 112 |
+| 1 | 2,712 | 2,542 |
+| 2 | 100 | 255 |
+| 3 | 0 | **15** |
+
+Both figures are published. The owner pages carry the reconstructed depth;
+the raw figure is kept alongside it so the correction is visible rather than
+silently replacing a number already in circulation.
+
+**This is still a lower bound.** Reconstruction can only recover structure
+that is disclosed *somewhere* in the file. Where CMS never recorded an
+intermediate relationship at all, no amount of inference will find it.
+
+## 5. Ownership percentages are often impossible to compute
+
+Effective ownership along a chain is the product of the percentages at each
+step. The arithmetic is standard; the inputs frequently are not.
+
+| | Count |
+| :--- | ---: |
+| Ownership edges | 8,894 |
+| …with **no percentage filed at all** | 595 |
+| …filed twice, as role 34 and 35, **disagreeing** | 251 |
+| Organizations whose direct shares **sum above 100%** | 1,583 |
+
+Shares summing above 100% cannot be literally true. Rather than guess, every
+computed figure carries a **basis**:
+
+| Basis | Meaning |
+| :--- | :--- |
+| **Exact** | Every step carried a filed percentage and the shares are coherent |
+| **Rescaled** | Shares summed above 100% and were rescaled to be arithmetically coherent — an estimate, not a filing |
+| **Incomplete** | Some route had no percentage, so any total is a lower bound |
+| **Not filed** | No usable percentage anywhere in the chain |
+
+**Only "Exact" rows should be read as a figure CMS actually filed.** Rows
+that cannot be computed honestly show a blank, never a zero.
+
+One specific trap: CMS files a literal `0.00%` on 12 ownership edges where
+the owner is plainly a real parent — `NORTON HEALTHCARE INC` over `NORTON -
+KINGS DAUGHTERS HEALTH INC`, for example. Taken literally, that zero would
+assert the parent owns nothing. These are treated as *unknown* instead.
+
+## 6. The same chain does not always resolve the same way
+
+The ownership graph is **global** but PECOS filings are **local**, so a
+relationship disclosed on one hospital's record changes how a *different*
+hospital's chain resolves.
+
+**270 of 2,812 organizations (9.6%)** with an organizational owner resolve to
+a different owner set than they themselves disclosed. Separately, **30
+parent–child relationships** are disclosed on some hospitals and omitted on
+others — CMS filings that contradict one another about the same corporate
+fact.
+
+Every affected row is listed on the **[consistency page](/consistency)**,
+along with the specific other filing that caused each change. The resolution
+is doing the right thing — demoting an owner that something else owns is how
+a true top-level owner is found — but an ownership chain read from a single
+hospital's record in isolation may be incomplete.
+
+## 7. Hospitals only
 
 This is built from the CMS **Hospital** Enrollments public-use file. Hospices,
 skilled nursing facilities, and home health agencies are published separately
@@ -84,7 +151,7 @@ The counts therefore describe an owner's **hospital footprint, not its total
 healthcare footprint**. An owner with 300 nursing homes and 2 hospitals shows
 as 2.
 
-## 6. Source data quality carries through
+## 8. Source data quality carries through
 
 - **1,106 organizations are listed as their own owner**, and 1,108 pairs each
   appear to own the other. Both are artifacts of officer and
@@ -98,7 +165,7 @@ as 2.
 - **Ownership is as-reported.** PECOS reflects what providers filed, with no
   independent verification, and the snapshot is a point in time.
 
-## 7. What would make this authoritative
+## 9. What would make this authoritative
 
 Not implemented, and each is a project:
 
@@ -117,9 +184,10 @@ Built from two CMS monthly public-use files, **Hospital Enrollments** and
 Current snapshot: **2026.07.31**.
 
 The pipeline is Python and DuckDB, with the ownership graph resolved using
-[igraph](https://python.igraph.org/); this site is
+[igraph](https://python.igraph.org/), and the per-owner diagrams rendered
+with [Graphviz](https://graphviz.org/); this site is
 [Evidence](https://evidence.dev). Everything builds locally — there is no CI —
-and validation runs as 19 [InLaw](https://pypi.org/project/inlaw/) / Great
+and validation runs as 23 [InLaw](https://pypi.org/project/inlaw/) / Great
 Expectations checks.
 
 Full analysis of the entity-resolution problem is in

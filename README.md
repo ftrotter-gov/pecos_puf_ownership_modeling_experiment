@@ -114,6 +114,7 @@ cp example.env .env
 
 python build_hierarchy.py           # writes data/pecos.duckdb
 python build_ownership_graph.py     # resolves ultimate ownership
+python build_owner_graphs.py        # renders per-owner SVG diagrams
 inlaw inlaw_tests                   # runs the validation checks
 
 python run_inlaw_test.py inlaw_tests/test_ccn_length_is_valid.py   # just one
@@ -130,13 +131,15 @@ into one of five ownership categories and persists each pipeline stage to DuckDB
 
 `build_ownership_graph.py` answers "who ultimately owns this hospital" by
 walking upward from each enrolled organization through every intermediate
-holding company until it reaches an entity nothing else owns. It adds three
-tables to `data/pecos.duckdb`: `ownership_edges`, `ultimate_owner_by_org`, and
-`ultimate_owner_summary`.
+holding company until it reaches an entity nothing else owns. It adds five
+tables to `data/pecos.duckdb`: `ownership_edges`, `ultimate_owner_by_org`,
+`ultimate_owner_summary`, `ownership_consistency`, and
+`ownership_disclosure_variance`.
 
 On the 2026.07.31 snapshot: **5,276** provider organizations resolve to
-**2,246** ultimate owners, and **1,623** organizations are joint ventures —
-owned by more than one ultimate owner, and so counted under each.
+**4,523** ultimate owners (**2,167** excluding self-owned standalone
+hospitals), and **1,544** organizations are joint ventures — owned by more
+than one ultimate owner, and so counted under each.
 
 **The resolution uses [igraph](https://python.igraph.org/).** Edges point
 org → owner, so walking *out* walks upward, an ultimate owner is a vertex with
@@ -151,7 +154,7 @@ acyclic: it holds **1,106** self-ownership rows and **1,108** reciprocal
 edge-ends (A owns B, B owns A). All of them vanish once the edges are
 restricted to organizational ownership roles 34/35 with self-loops removed —
 the cycles live in the officer and managing-employee rows, which are not
-ownership. The deepest real chain is only 2 hops.
+ownership.
 
 The code does not *assume* acyclicity: `is_dag()` is checked on every build and
 a warning is printed if a future snapshot introduces a real cycle. The
@@ -165,6 +168,75 @@ managing employees — are excluded from the hierarchy.
 Organizations with no organizational owner at all (government bodies,
 nonprofits, individually held hospitals) are their own ultimate owner at depth
 0, so every provider organization appears rather than silently dropping out.
+
+### Recovering true depth
+
+PECOS records a hospital's owners as a **flat list** of direct (34) and
+indirect (35) parties, not as a parent-of-parent chain, so a multi-level
+corporate structure arrives as sibling rows on one hospital. That is why the
+depth CMS reports never exceeds **2**.
+
+An edge is **redundant** when a longer path already connects the same two
+nodes: if A owns B and B owns C, an additional direct A → C edge is just the
+flattened restatement. Removing those — **351 of 8,894** — recovers the real
+hierarchy, with chains three levels deep becoming visible:
+
+| Depth | As reported | Reconstructed |
+| ---: | ---: | ---: |
+| 0 | 112 | 112 |
+| 1 | 2,712 | 2,542 |
+| 2 | 100 | 255 |
+| 3 | 0 | **15** |
+
+Both are published — `ownership_depth` is the reconstructed figure and
+`pecos_reported_depth` the raw one — so the correction is visible rather than
+silently replacing a number already in circulation.
+
+The **ultimate owner set must be identical** before and after reduction;
+`reduce_transitively()` raises if it is not, and
+`test_reduced_depth_not_shallower.py` pins the property from the other side.
+
+### Ownership percentages, and when they are impossible
+
+Effective ownership along a chain is the product of the edge percentages,
+summed across independent paths. The arithmetic is standard; the inputs often
+are not. Of 8,894 edges, **595 carry no percentage at all** and **251 are
+filed twice with conflicting values**, while **1,583 organizations** have
+direct shares summing above 100%.
+
+Every figure therefore carries a confidence grade — `EXACT`, `NORMALIZED`
+(rescaled to be coherent), `PARTIAL`, or `UNKNOWN` — and the last two store
+**NULL rather than a number**. Presenting an imputed value as a filed one
+would be a fabrication, so the pipeline refuses to.
+
+One trap worth knowing: CMS files a literal `0.00%` on 12 edges where the
+owner is plainly a real parent. Multiplying a chain through that zero would
+assert the parent owns nothing, so a filed zero is treated as *unusable*
+rather than as a real value.
+
+### When the chain resolves inconsistently
+
+The graph is **global** but the filings are **local**, so an edge disclosed on
+one hospital's record changes how a *different* hospital's chain resolves.
+**270 of 2,812** organizations with an organizational owner (9.6%) resolve to
+a different owner set than they themselves disclosed, and **30 parent–child
+relationships** are disclosed on some hospitals and omitted on others.
+
+`ownership_consistency` records each case with the specific other filing that
+caused it, so any row can be audited back to the record responsible.
+
+### Per-owner diagrams
+
+`build_owner_graphs.py` (`make graphs`) renders one SVG per published owner
+into `reports/static/graphs/`, using [Graphviz](https://graphviz.org/) — which
+must be on `PATH` (`brew install graphviz`). The report links to the images
+rather than drawing graphs in the browser.
+
+Engine choice is per graph: most large owners are a **star** (one parent over
+150+ providers), which `dot` renders as an unreadable 19,268-point-wide strip,
+so those use `twopi` for a radial layout at roughly 1:1. Small chains stay on
+`dot`. The whole set — 2,167 diagrams, ~18 MB — takes under a minute, and
+unchanged diagrams are skipped on rerun.
 
 > **Scope limit:** this is the Hospital public-use file only. Hospices, SNFs,
 > and home health agencies are published separately by CMS and are **not**

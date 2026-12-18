@@ -16,6 +16,11 @@ SELECT
     proprietary_nonprofit,
     n_ccns,
     ownership_depth,
+    pecos_reported_depth,
+    -- NULL whenever the percentage could not be computed honestly. The report
+    -- renders that as an em dash; it must never be shown as a zero.
+    effective_pct,
+    pct_confidence,
     n_ultimate_owners,
     is_JV
 FROM ultimate_owner_by_org

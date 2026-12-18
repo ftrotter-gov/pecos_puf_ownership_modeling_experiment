@@ -277,11 +277,17 @@ def verify_staged_tree() -> None:
     # The site is useless without its data. An over-broad ignore rule once
     # excluded data/**/*.parquet, producing a site that loaded and then showed
     # empty tables -- a failure with no error message anywhere.
+    # The ownership diagrams are checked for the same reason: every owner page
+    # embeds one, and a missing file renders as a broken image on a page that
+    # is otherwise perfect, with nothing in the console to explain it.
     required = {
         "index.html": any(path == "index.html" for path in paths),
         ".nojekyll": any(path == ".nojekyll" for path in paths),
         "parquet data": any(path.endswith(".parquet") for path in paths),
         "data manifest": any(path.endswith("manifest.json") for path in paths),
+        "owner graphs": any(
+            path.startswith("graphs/") and path.endswith(".svg") for path in paths
+        ),
     }
     missing = [name for name, present in required.items() if not present]
     if missing:

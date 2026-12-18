@@ -15,4 +15,16 @@ SELECT
     (SELECT COUNT(*) FROM ownership_edges)
         AS n_ownership_edges,
     (SELECT MAX(ownership_depth) FROM ultimate_owner_by_org)
-        AS max_ownership_depth
+        AS max_ownership_depth,
+    (SELECT MAX(pecos_reported_depth) FROM ultimate_owner_by_org)
+        AS max_pecos_reported_depth,
+    -- Organizations whose resolved owners differ from what they disclosed.
+    (SELECT COUNT(DISTINCT org_id) FROM ownership_consistency)
+        AS n_inconsistent_orgs,
+    (SELECT COUNT(*) FROM ownership_disclosure_variance)
+        AS n_variant_relationships,
+    -- Pairs where an effective ownership percentage could be computed at all.
+    (SELECT COUNT(*) FROM ultimate_owner_by_org WHERE effective_pct IS NOT NULL)
+        AS n_pct_computed,
+    (SELECT COUNT(*) FROM ultimate_owner_by_org WHERE effective_pct IS NULL)
+        AS n_pct_impossible

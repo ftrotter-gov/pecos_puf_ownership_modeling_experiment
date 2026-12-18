@@ -28,8 +28,10 @@ data/*.csv
    ▼
 data/pecos.duckdb
    │  npm run sources             runs sources/pecos/*.sql
+   │  build_owner_graphs.py       renders one SVG per owner
    ▼
 reports/static/data/*.parquet
+reports/static/graphs/*.svg
    │  npm run build
    ▼
 reports/build/                    the static site
@@ -45,6 +47,24 @@ in the browser with DuckDB-WASM, and graph traversal client-side would be slow
 and fragile. `build_ownership_graph.py` does that work once with
 [igraph](https://python.igraph.org/); the SQL in `sources/` only ever selects
 and aggregates.
+
+**The per-owner diagrams are rendered ahead of time too.** `build_owner_graphs.py`
+(`make graphs`) writes one SVG per published owner into `static/graphs/`, which
+Evidence copies into the build verbatim. Evidence has no first-class network
+chart, so the alternative would be a hand-written ECharts config re-deriving
+each subgraph in the browser on every page view. Graphviz does a real
+hierarchical layout once, deterministically, and the browser caches the result
+like any other image.
+
+Two engines are used, chosen per graph. Most large owners are a **star** — one
+parent directly over 150+ providers — which `dot` lays out as a single
+horizontal rank 19,268 points wide and unreadable. Those use `twopi` instead,
+which renders the same graph radially at roughly 1:1. Small chains stay on
+`dot`, which handles them better. See `WIDE_RANK_THRESHOLD` in the script.
+
+Diagrams are **gitignored** (2,167 files, ~18 MB) for the same reason
+`static/data/` is: they are regenerated from the database in under a minute.
+They are still published, because they are part of the built site.
 
 ## Three things that break a GitHub Pages deploy
 
@@ -81,7 +101,34 @@ module docstring of `publish_reports.py`.
 | `evidence.config.yaml` | Base path, plugins, title |
 | `sources/pecos/connection.yaml` | DuckDB connection (relative path, no secrets) |
 | `sources/pecos/*.sql` | Queries extracted to parquet at build time |
+| `static/graphs/*.svg` | Per-owner diagrams from `make graphs` (gitignored) |
 | `pages/index.md` | The Ultimate Owners report |
+| `pages/owners/[ultimate_owner_id].md` | Per-owner drill-down and diagram |
+| `pages/consistency.md` | Where the chain resolves inconsistently |
+| `pages/caveats.md` | Known limitations |
+
+## A path trap in `pages/` — omit the leading slash
+
+Asset paths written by hand in a `.md` page must be root-relative **with no
+leading slash**:
+
+```svelte
+<img src={`graphs/${params.ultimate_owner_id}.svg`} />   <!-- correct -->
+<img src={`/graphs/${params.ultimate_owner_id}.svg`} />  <!-- 404 -->
+```
+
+Evidence's `addBasePathToHrefAndSrc` preprocessor rewrites `href` and `src`
+**textually**, before Svelte compiles anything. It treats the whole `{...}`
+expression as a literal path and prepends `deployment.basePath`, so a leading
+slash inside the template produces `/repo//graphs/...` — a double slash that
+404s.
+
+Importing `base` from `$app/paths` and adding it yourself is also wrong; that
+double-prefixes to `/repo/repo/graphs/...`.
+
+Either mistake **fails prerendering and aborts the entire build**, not just
+the page concerned. The failure appears only at `npm run build`; `npm run dev`
+serves these paths happily.
 
 ## Node dependencies
 

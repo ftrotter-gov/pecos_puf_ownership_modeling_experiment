@@ -7,6 +7,12 @@ build/
 # database in data/ is the source of truth, and it is gitignored too.
 static/data/
 
+# Ownership diagrams rendered by `make graphs` (build_owner_graphs.py).
+# Derived output, same as static/data/: 2,167 SVGs totalling ~18 MB, fully
+# regenerated from the database in under a minute. They ARE published to the
+# reports branch as part of the built site -- they just are not source.
+static/graphs/
+
 # Evidence writes credentials here when a source is configured interactively.
 # connection.yaml itself is committed (it holds only a relative file path, no
 # secrets); this companion file must never be.
